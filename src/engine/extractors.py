@@ -323,16 +323,80 @@ def extract_directory_listing(html: str, url: str, response: Any) -> dict[str, A
 
 
 def _booth_number(text: str) -> str | None:
-    stand = re.search(r"(?:booth|stand|stant)\s*[:#-]?\s*([A-Z]?\d+[A-Z0-9.\-/]*)", text, re.I)
+    hall_stand = re.search(r"(?:hall|salon)\s*[:#-]?\s*([0-9]+\.[0-9]+)\s*(?:booth|stand|stant)?\s*([A-Z]\s*[-\s]?\d+)", text, re.I)
+    if hall_stand:
+        return f"{hall_stand.group(1)} {re.sub(r'\s+', '', hall_stand.group(2).upper())}"
+    stand = re.search(r"(?:booth|stand|stant)\s*[:#-]?\s*([0-9]+(?:\.[0-9]+)?\s*[A-Z]\s*[-\s]?\d+|[A-Z]?\d+[A-Z0-9.\-/]*)", text, re.I)
     if stand:
-        return stand.group(1).strip()
+        return re.sub(r"\s+", " ", stand.group(1)).strip()
     hall = re.search(r"(?:hall|salon)\s*[:#-]?\s*([A-Z]?\d+[A-Z0-9.\-/]*)", text, re.I)
     return hall.group(1).strip() if hall else None
 
 
-def extract_fair_exhibitor(html: str, url: str, response: Any) -> dict[str, Any]:
+def _messefrankfurt_detail_url(href: str, final_url: str) -> str:
+    absolute = urljoin(final_url, href)
+    if ".detail.html/" in absolute:
+        return absolute
+    return absolute
+
+
+def _extract_messefrankfurt_list(html: str, url: str, response: Any) -> dict[str, Any]:
     sel = Selector(html or "", url=url)
     final_url = getattr(response, "url", url) or url
+    page_text = _visible_text(sel)
+    exhibitors: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for link in sel.css('a[href*=".detail.html/"]'):
+        href = str(_attrs(link).get("href", ""))
+        detail_url = _messefrankfurt_detail_url(href, final_url)
+        text = str(link.get_all_text(separator=" ", strip=True))
+        name = (
+            _text(link.css(".ex-exhibitor-search-result-item__headline span::text").get(default=None))
+            or _text(link.css("h1::text, h2::text, h3::text, h4::text, a::text").get(default=None))
+            or text.split("  ")[0].strip()
+        )
+        if not name:
+            continue
+        key = detail_url.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        description = _text(link.css(".ex-exhibitor-search-result-item__copy::text").get(default=None))
+        booth = _text(link.css(".ex-exhibitor-search-result-item__location-text::text").get(default=None)) or _booth_number(text)
+        if not booth and href:
+            idx = html.find(href)
+            if idx >= 0:
+                booth = _booth_number(html[max(0, idx - 500) : idx + 1200])
+        contact = _extract_contact(description or text)
+        exhibitors.append({
+            "name": name[:180],
+            "website": None,
+            "description": (description or text)[:1000],
+            "email": contact["emails"][0] if contact["emails"] else None,
+            "phone": contact["phones"][0] if contact["phones"] else None,
+            "source_url": detail_url,
+            "detail_url": detail_url,
+            "booth_number": booth,
+        })
+        if len(exhibitors) >= 250:
+            break
+
+    return {
+        "profile": "fair-exhibitor",
+        "url": url,
+        "final_url": final_url,
+        "count": len(exhibitors),
+        "exhibitors": exhibitors,
+    }
+
+
+def extract_fair_exhibitor(html: str, url: str, response: Any) -> dict[str, Any]:
+    final_url = getattr(response, "url", url) or url
+    if "automechanika.messefrankfurt.com" in urlparse(final_url).netloc:
+        return _extract_messefrankfurt_list(html, url, response)
+
+    sel = Selector(html or "", url=url)
     exhibitors: list[dict[str, Any]] = []
     seen: set[str] = set()
     for node in _candidate_blocks(sel):
@@ -344,6 +408,7 @@ def extract_fair_exhibitor(html: str, url: str, response: Any) -> dict[str, Any]
             continue
         seen.add(key)
         record["booth_number"] = _booth_number(str(record.get("description") or ""))
+        record["detail_url"] = record.get("source_url")
         exhibitors.append(record)
         if len(exhibitors) >= 150:
             break
@@ -353,6 +418,115 @@ def extract_fair_exhibitor(html: str, url: str, response: Any) -> dict[str, Any]
         "final_url": final_url,
         "count": len(exhibitors),
         "exhibitors": exhibitors,
+    }
+
+
+def _json_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _labeled_value(text: str, labels: list[str]) -> str | None:
+    stop_labels = [
+        "Product groups", "Produktgruppen", "Brands", "Marken", "Target markets",
+        "Zielmärkte", "Trade audience", "Besucherzielgruppen", "Hall", "Halle",
+        "Salon", "Country", "Land", "City", "Ort",
+    ]
+    stop = "|".join(re.escape(label) for label in stop_labels)
+    for label in labels:
+        match = re.search(rf"{re.escape(label)}\s*[:\n]\s*(.+?)(?=\s+(?:{stop})\s*[:\n]|$)", text, re.I)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def _keyword_list(text: str, labels: list[str]) -> list[str]:
+    value = _labeled_value(text, labels)
+    if not value:
+        return []
+    return [item.strip(" ,;") for item in re.split(r"[,;|]", value) if item.strip(" ,;")]
+
+
+def extract_fair_exhibitor_detail(html: str, url: str, response: Any) -> dict[str, Any]:
+    sel = Selector(html or "", url=url)
+    final_url = getattr(response, "url", url) or url
+    text = _visible_text(sel)
+    json_ld = _json_ld(sel)
+    org = _first_json_org(json_ld)
+    if not org:
+        for item in json_ld:
+            if isinstance(item, dict) and isinstance(item.get("author"), dict):
+                org = item["author"]
+                break
+    contact = _extract_contact(text)
+
+    address = org.get("address")
+    city: str | None = None
+    country: str | None = None
+    if isinstance(address, dict):
+        city = _text(address.get("addressLocality"))
+        country = _text(address.get("addressCountry"))
+        address_text = ", ".join(
+            item for item in [
+                _text(address.get("streetAddress")),
+                _text(address.get("postalCode")),
+                city,
+                country,
+            ]
+            if item
+        ) or None
+    else:
+        address_text = _text(address)
+
+    website = _text(sel.css("a.ex-contact-box__website-link::attr(href)").get(default=None)) or _text(org.get("url"))
+    if website and not website.startswith(("http://", "https://")):
+        website = f"https://{website}"
+    if not website:
+        for link in _link_records(sel, final_url):
+            parsed = urlparse(link["url"])
+            if "messefrankfurt.com" not in parsed.netloc and not re.search(r"facebook|linkedin|xing|twitter|mailto:", link["url"], re.I):
+                website = link["url"]
+                break
+
+    booth = _booth_number(text)
+    hall = None
+    if booth:
+        hall_match = re.match(r"([0-9]+(?:\.[0-9]+)?)\s+", booth)
+        hall = hall_match.group(1) if hall_match else _labeled_value(text, ["Hall", "Halle", "Salon"])
+    else:
+        hall = _labeled_value(text, ["Hall", "Halle", "Salon"])
+
+    description = _text(org.get("description")) or _first(sel, ".ex-detail-description p::text") or _first(sel, 'meta[name="description"]::attr(content)')
+    if not description:
+        paragraphs = [p for p in _css_texts(sel, "p::text") if len(p) > 40]
+        description = paragraphs[0] if paragraphs else None
+    keywords = [
+        item.strip()
+        for item in (_first(sel, 'meta[name="keywords"]::attr(content)') or "").split(",")
+        if item.strip()
+    ]
+
+    return {
+        "profile": "fair-exhibitor-detail",
+        "url": url,
+        "final_url": final_url,
+        "name": _text(org.get("name")) or _first(sel, "h1::text") or _first(sel, "title::text"),
+        "hall": hall,
+        "booth": booth,
+        "country": country or _labeled_value(text, ["Country", "Land"]),
+        "city": city or _labeled_value(text, ["City", "Ort"]),
+        "address": address_text,
+        "website": website,
+        "phone": _text(org.get("telephone")) or (contact["phones"][0] if contact["phones"] else None),
+        "email": _text(org.get("email")) or (contact["emails"][0] if contact["emails"] else None),
+        "product_groups": _json_list(org.get("makesOffer")) or _keyword_list(text, ["Product groups", "Produktgruppen"]) or keywords,
+        "brands": _keyword_list(text, ["Brands", "Marken"]),
+        "target_markets": _keyword_list(text, ["Target markets", "Zielmärkte"]),
+        "description": description,
+        "trade_audience": _keyword_list(text, ["Trade audience", "Besucherzielgruppen"]),
     }
 
 

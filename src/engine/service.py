@@ -7,6 +7,7 @@ from src.engine.extractors import (
     extract_basic_page_data,
     extract_competitor_page,
     extract_directory_listing,
+    extract_fair_exhibitor_detail,
     extract_fair_exhibitor,
     extract_geo_page,
     extract_geo_robots,
@@ -69,6 +70,8 @@ async def perform_scrape(
         data = extract_directory_listing(fetched.html, str(payload.url), fetched.response)
     elif payload.profile == "fair-exhibitor":
         data = extract_fair_exhibitor(fetched.html, str(payload.url), fetched.response)
+    elif payload.profile == "fair-exhibitor-detail":
+        data = extract_fair_exhibitor_detail(fetched.html, str(payload.url), fetched.response)
     elif payload.profile == "competitor-page":
         data = extract_competitor_page(fetched.html, str(payload.url), fetched.response)
     else:
