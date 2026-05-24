@@ -1,19 +1,26 @@
 """Orphaned-browser reaper.
 
-A safety net for Chromium / Playwright-driver processes that survive a job
-(hung ``browser.close()`` under memory pressure, killed worker, etc.). Pure
-stdlib, Linux ``/proc`` based — no extra dependency.
+Two layers of cleanup for Chromium / Playwright-driver processes that
+survive a job (hung ``browser.close()`` under memory pressure, killed
+worker, scrapling subprocess.Popen never waitpid'd, etc.). Pure stdlib,
+Linux ``/proc`` based — no extra dependency.
 
-Conservative by design: a process is only killed when BOTH hold:
-  * its cmdline clearly belongs to a Playwright-launched browser
-    (``playwright_chromiumdev_profile`` user-data-dir or the ms-playwright
-    chromium binary), and
-  * it is older than ``REAPER_MAX_AGE_SECONDS`` (default 900s, comfortably
-    longer than the 600s arq ``job_timeout``), so no live job can own it.
+  1. ``_reap_zombies()`` — calls ``os.waitpid(-1, WNOHANG)`` in a loop to
+     drain defunct child processes of the current worker. Required because
+     SIGKILL does nothing to a zombie: only the parent waitpid()'ing
+     removes the entry from the kernel process table. Without this,
+     scrapling/playwright subprocesses accumulate as ``<defunct>`` until
+     the worker is restarted.
+
+  2. ``_kill_old_orphans()`` — old behaviour: scan ``/proc``, find live
+     Chromium processes that match Playwright markers AND are older than
+     ``REAPER_MAX_AGE_SECONDS`` (default 900s, comfortably longer than
+     the 600s arq ``job_timeout``), SIGKILL them.
 """
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import shutil
@@ -64,12 +71,39 @@ def _cmdline(pid: str) -> str:
         return ""
 
 
+def _reap_zombies() -> int:
+    """Drain defunct child processes of the current worker.
+
+    Why: scrapling/playwright spawn Chromium subprocesses inside
+    ``asyncio.to_thread``; when the Popen wrapper is GC'd without an
+    explicit ``.wait()`` (or the browser close path bails on an
+    exception), the kernel keeps the child as ``<defunct>`` until the
+    parent waitpid()s it. Loop ``waitpid(-1, WNOHANG)`` until no more
+    reapable children remain.
+    """
+    reaped = 0
+    while True:
+        try:
+            pid, _status = os.waitpid(-1, os.WNOHANG)
+        except OSError as exc:
+            if exc.errno == errno.ECHILD:
+                break  # no child processes at all
+            logger.debug("reaper waitpid error: %s", exc)
+            break
+        if pid == 0:
+            break  # children exist but none have exited
+        reaped += 1
+    return reaped
+
+
 def reap_orphan_browsers(max_age_seconds: int) -> dict[str, int]:
-    """Kill stale Playwright browsers and clean leftover temp profiles.
+    """Kill stale Playwright browsers, drain zombie children, clean tmp profiles.
 
     Returns counts for observability/logging. Safe to call when /proc is
     unavailable (non-Linux / restricted): it simply no-ops.
     """
+    zombies = _reap_zombies()
+
     killed = 0
     scanned = 0
     proc_root = Path("/proc")
@@ -97,12 +131,21 @@ def reap_orphan_browsers(max_age_seconds: int) -> dict[str, int]:
             except (OSError, ValueError) as exc:
                 logger.debug("reaper could not kill pid=%s: %s", pid, exc)
 
+    # Second waitpid sweep: SIGKILL'd browsers above need reaping too.
+    zombies += _reap_zombies()
+
     cleaned = _clean_tmp_profiles(max_age_seconds)
-    if killed or cleaned:
+    if killed or cleaned or zombies:
         logger.info(
-            "reaper sweep: scanned=%d killed=%d tmp_dirs_removed=%d", scanned, killed, cleaned
+            "reaper sweep: scanned=%d killed=%d zombies_reaped=%d tmp_dirs_removed=%d",
+            scanned, killed, zombies, cleaned,
         )
-    return {"scanned": scanned, "killed": killed, "tmp_removed": cleaned}
+    return {
+        "scanned": scanned,
+        "killed": killed,
+        "zombies_reaped": zombies,
+        "tmp_removed": cleaned,
+    }
 
 
 def _clean_tmp_profiles(max_age_seconds: int) -> int:
