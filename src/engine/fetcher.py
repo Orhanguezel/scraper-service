@@ -18,6 +18,19 @@ class FetchResult:
     cookies: dict[str, str] | None = None
 
 
+def _resolve_proxy(request: ScrapeRequest) -> str | None:
+    # 1) request override  2) stealthy/CF modda sunucu default'u
+    if request.options.proxy:
+        return request.options.proxy
+    settings = get_settings()
+    default = (settings.scrape_proxy_url or "").strip()
+    if not default:
+        return None
+    if request.mode == "stealthy" or request.options.solve_cloudflare:
+        return default
+    return None  # fast/dynamic modda otomatik proxy yok (bandwidth tasarrufu)
+
+
 def _response_html(response: Any) -> str:
     body = getattr(response, "body", b"")
     if isinstance(body, bytes):
@@ -41,6 +54,9 @@ def _browser_kwargs(request: ScrapeRequest) -> dict[str, Any]:
         kwargs["wait_selector"] = request.options.wait_for
     if request.options.user_agent:
         kwargs["useragent"] = request.options.user_agent
+    proxy = _resolve_proxy(request)
+    if proxy:
+        kwargs["proxy"] = proxy  # Scrapling string proxy'yi kabul ediyor
     return kwargs
 
 
@@ -57,6 +73,9 @@ def _fast_kwargs(request: ScrapeRequest) -> dict[str, Any]:
     }
     if request.cookies:
         kwargs["cookies"] = request.cookies
+    proxy = _resolve_proxy(request)
+    if proxy:
+        kwargs["proxy"] = proxy
     return kwargs
 
 

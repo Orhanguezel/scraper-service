@@ -25,6 +25,7 @@ class ScrapeOptions(BaseModel):
     user_agent: str | None = None
     block_ads: bool = True
     google_search: bool = False
+    proxy: str | None = None  # "http://user:pass@host:port" — bos ise sunucu default'u (SCRAPE_PROXY_URL)
 
 
 class ScrapeRequest(BaseModel):
