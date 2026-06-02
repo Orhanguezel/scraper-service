@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     directory_daily_quota: int = Field(default=200, alias="DIRECTORY_DAILY_QUOTA")
     fair_daily_quota: int = Field(default=100, alias="FAIR_DAILY_QUOTA")
     fair_proxy_url: str = Field(default="", alias="FAIR_PROXY_URL")
+    # Cloudflare 1010 banli siteler icin residential proxy (stealthy/CF modda kullanilir)
+    scrape_proxy_url: str = Field(default="", alias="SCRAPE_PROXY_URL")
 
     @property
     def api_key_set(self) -> set[str]:
