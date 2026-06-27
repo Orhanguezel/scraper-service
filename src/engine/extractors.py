@@ -277,6 +277,28 @@ def _listing_from_node(node: Any, final_url: str) -> dict[str, Any] | None:
     }
 
 
+def _europages_companies(sel: Selector, final_url: str) -> list[dict[str, Any]]:
+    """Europages-ozel: stabil `a[data-test="company-name"]` ankoru ile gercek
+    firma kartlarini cikarir. Generic fallback europages'te bolge filtrelerini/
+    makale bloklarini firma sanip cop uretiyordu; bu dal onu engeller."""
+    out: list[dict[str, Any]] = []
+    for a in sel.css('a[data-test="company-name"]'):
+        name = _text(a.css("h2::text").get(default=None)) or _text(a.css("::text").get(default=None))
+        if not name:
+            continue
+        href = _attrs(a).get("href")
+        website = urljoin(final_url, str(href)) if href else None
+        out.append({
+            "name": name,
+            "website": website,
+            "description": None,
+            "email": None,
+            "phone": None,
+            "source_url": final_url,
+        })
+    return out
+
+
 def extract_directory_listing(html: str, url: str, response: Any) -> dict[str, Any]:
     sel = Selector(html or "", url=url)
     final_url = getattr(response, "url", url) or url
@@ -302,17 +324,31 @@ def extract_directory_listing(html: str, url: str, response: Any) -> dict[str, A
             "address": item.get("address"),
             "source_url": final_url,
         })
-    for node in _candidate_blocks(sel):
-        record = _listing_from_node(node, final_url)
-        if not record or not record.get("name"):
-            continue
-        key = str(record["name"]).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        companies.append(record)
-        if len(companies) >= 100:
-            break
+    # Europages: stabil data-test ankorlari ile cikar; sonuc varsa generic
+    # fallback'i ATLA (generic, bolge filtrelerini firma sanip cop uretiyor).
+    is_europages = "europages." in (final_url or "") or "europages." in (url or "")
+    ep_records = _europages_companies(sel, final_url) if is_europages else []
+    if ep_records:
+        for record in ep_records:
+            key = str(record.get("name") or "").lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            companies.append(record)
+            if len(companies) >= 100:
+                break
+    else:
+        for node in _candidate_blocks(sel):
+            record = _listing_from_node(node, final_url)
+            if not record or not record.get("name"):
+                continue
+            key = str(record["name"]).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            companies.append(record)
+            if len(companies) >= 100:
+                break
     return {
         "profile": "directory-listing",
         "url": url,
