@@ -1,5 +1,14 @@
 services:
   api:
+    # ZORUNLU: konteynerde bir init sureci calissin.
+    # 2026-08-29: init YOKTU, yani PID 1 = uvicorn. uvicorn cocuk sureclerini
+    # REAP ETMEZ; Playwright/Chromium her istekte yeni surec acip birakinca
+    # zombiler birikti. Olculen: 4.522 zombi (2.369 chrome + 2.153
+    # chrome_crashpad), 16 gunde. Sonuc: surec tablosu 4.686 goreve sisti,
+    # her ps/pgrep taramasi pahalilasti ve TEK vCPU'lu makinede yuk ortalamasi
+    # 6,4'e cikti — bu VPS'teki butun siteleri yavaslatiyordu.
+    # init: true ile Docker, tini benzeri bir reaper'i PID 1 yapar.
+    init: true
     # Headless Chromium / Patchright: RAM + /dev/shm aynı ölçekte tutulur (OOM ve crash azaltır).
     shm_size: 2gb
     restart: unless-stopped
@@ -11,6 +20,8 @@ services:
       - "8200"
 
   worker:
+    # Ayni gerekce: worker da Playwright surecleri aciyor.
+    init: true
     shm_size: 2gb
     restart: unless-stopped
     deploy:
