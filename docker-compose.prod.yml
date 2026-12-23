@@ -1,5 +1,11 @@
 services:
   api:
+    init: true
+    # Tek vCPU siteler ile paylasiliyor: cekisme olunca once siteler calisir.
+    cpu_shares: 256
+    volumes:
+      # Kod git'ten gelir, imaj yalniz bagimlilik tasir: sunucuda derleme yok (scripts/deploy.sh).
+      - ./src:/app/src:ro
     # Headless Chromium / Patchright: RAM + /dev/shm aynı ölçekte tutulur (OOM ve crash azaltır).
     shm_size: 2gb
     restart: unless-stopped
@@ -11,6 +17,9 @@ services:
       - "8200"
 
   worker:
+    init: true
+    # Tek vCPU siteler ile paylasiliyor: cekisme olunca once siteler calisir.
+    cpu_shares: 256
     shm_size: 2gb
     restart: unless-stopped
     deploy:
@@ -19,6 +28,8 @@ services:
           memory: 2G
     volumes:
       - crawl-checkpoints:/app/.scrapling
+      # Kod git'ten gelir, imaj yalniz bagimlilik tasir: sunucuda derleme yok (scripts/deploy.sh).
+      - ./src:/app/src:ro
 
   redis:
     restart: unless-stopped

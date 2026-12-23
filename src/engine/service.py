@@ -1,4 +1,5 @@
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from redis.asyncio import Redis
@@ -31,6 +32,7 @@ async def perform_scrape(
     redis: Redis,
     *,
     cache_bypass: bool = False,
+    is_abandoned: Callable[[], Awaitable[bool]] | None = None,
 ) -> ScrapeResponse:
     cache_key = build_cache_key(payload)
 
@@ -71,7 +73,7 @@ async def perform_scrape(
             }
         )
 
-    fetched = await fetch_page(fetch_payload)
+    fetched = await fetch_page(fetch_payload, is_abandoned)
 
     if payload.profile == "geo-page":
         data = extract_geo_page(fetched.html, str(payload.url), fetched.response)

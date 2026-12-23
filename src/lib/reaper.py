@@ -20,6 +20,7 @@ Linux ``/proc`` based — no extra dependency.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import logging
 import os
@@ -96,13 +97,18 @@ def _reap_zombies() -> int:
     return reaped
 
 
-def reap_orphan_browsers(max_age_seconds: int) -> dict[str, int]:
+def reap_orphan_browsers(max_age_seconds: int, *, drain_children: bool = True) -> dict[str, int]:
     """Kill stale Playwright browsers, drain zombie children, clean tmp profiles.
 
     Returns counts for observability/logging. Safe to call when /proc is
     unavailable (non-Linux / restricted): it simply no-ops.
+
+    ``drain_children=False`` is for the API process: it awaits its own
+    ``asyncio`` subprocesses (PDF worker), and ``waitpid(-1)`` here would steal
+    their exit status. Browsers there are children of the Playwright driver,
+    which reaps them itself.
     """
-    zombies = _reap_zombies()
+    zombies = _reap_zombies() if drain_children else 0
 
     killed = 0
     scanned = 0
@@ -132,7 +138,8 @@ def reap_orphan_browsers(max_age_seconds: int) -> dict[str, int]:
                 logger.debug("reaper could not kill pid=%s: %s", pid, exc)
 
     # Second waitpid sweep: SIGKILL'd browsers above need reaping too.
-    zombies += _reap_zombies()
+    if drain_children:
+        zombies += _reap_zombies()
 
     cleaned = _clean_tmp_profiles(max_age_seconds)
     if killed or cleaned or zombies:
@@ -146,6 +153,21 @@ def reap_orphan_browsers(max_age_seconds: int) -> dict[str, int]:
         "zombies_reaped": zombies,
         "tmp_removed": cleaned,
     }
+
+
+async def reap_periodically(max_age_seconds: int, interval_seconds: int) -> None:
+    """Enforce a wall-clock limit on browsers started by this container.
+
+    Scrapling's Cloudflare solver recurses without a limit and runs in a thread,
+    so it cannot be cancelled; killing its browser is what makes it return. The
+    arq cron cannot do this for the API: containers do not share ``/proc``.
+    """
+    while True:
+        try:
+            await asyncio.to_thread(reap_orphan_browsers, max_age_seconds, drain_children=False)
+        except Exception:
+            logger.exception("reaper sweep failed")
+        await asyncio.sleep(interval_seconds)
 
 
 def _clean_tmp_profiles(max_age_seconds: int) -> int:

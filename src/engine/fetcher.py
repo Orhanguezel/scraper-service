@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 from src.config import get_settings
 from src.schemas.scrape import ScrapeRequest
+
+
+class ClientDisconnectedError(Exception):
+    """The caller hung up while its request was waiting for a browser slot."""
 
 
 @dataclass(frozen=True)
@@ -134,7 +139,10 @@ def _fetch_sync(request: ScrapeRequest) -> FetchResult:
     )
 
 
-async def fetch_page(request: ScrapeRequest) -> FetchResult:
+async def fetch_page(
+    request: ScrapeRequest,
+    is_abandoned: Callable[[], Awaitable[bool]] | None = None,
+) -> FetchResult:
     # "fast" mode is a plain HTTP client (no browser); only the browser-backed
     # Scrapling modes need to honour the global concurrency cap.
     if request.mode == "fast":
@@ -143,4 +151,7 @@ async def fetch_page(request: ScrapeRequest) -> FetchResult:
     from src.engine.places.browser import browser_semaphore
 
     async with browser_semaphore():
+        # Checked only once a slot is free: a started fetch cannot be cancelled.
+        if is_abandoned is not None and await is_abandoned():
+            raise ClientDisconnectedError
         return await asyncio.to_thread(_fetch_sync, request)

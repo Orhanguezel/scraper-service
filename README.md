@@ -47,3 +47,9 @@ Lead generation and competitor monitoring documents:
 - [MVP scope](docs/lead-competitor-mvp.md)
 - [Technical architecture](docs/lead-competitor-architecture.md)
 - [Roadmap](docs/lead-competitor-roadmap.md)
+
+## Canlı yayın
+
+`SCRAPER_DEPLOY_SERVER=<ssh hedefi> ./scripts/deploy.sh` yalnız temiz `origin/main`'i yayınlar. Sunucuda derleme
+yapılmaz: kod `./src` bağıyla gider, imaj yalnız bağımlılık taşır. `requirements.txt` imajla uyuşmazsa betik durur.
+Sağlık denetimi geçmezse önceki sürüme döner; yayındaki commit sunucuda `REVISION` dosyasındadır.

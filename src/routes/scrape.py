@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from redis.asyncio import Redis
 
 from src.auth import ApiPrincipal, require_api_key
+from src.engine.fetcher import ClientDisconnectedError
 from src.engine.service import perform_scrape
 from src.lib.ratelimit import enforce_rate_limit
 from src.lib.redis_client import get_redis
@@ -19,4 +20,9 @@ async def scrape(
 ) -> ScrapeResponse:
     await enforce_rate_limit(redis, principal.key_hash)
     cache_bypass = request.headers.get("cache-control", "").lower() == "no-cache"
-    return await perform_scrape(payload, redis, cache_bypass=cache_bypass)
+    try:
+        return await perform_scrape(
+            payload, redis, cache_bypass=cache_bypass, is_abandoned=request.is_disconnected
+        )
+    except ClientDisconnectedError as exc:
+        raise HTTPException(status_code=499, detail="client_disconnected") from exc
