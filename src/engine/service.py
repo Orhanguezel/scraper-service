@@ -15,6 +15,7 @@ from src.engine.extractors import (
     extract_website_analysis,
 )
 from src.engine.fetcher import fetch_page
+from src.engine.pdf import extract_pdf_url
 from src.engine.selectors import extract_selectors
 from src.lib.cache import build_cache_key, get_cached, set_cached
 from src.schemas.scrape import ScrapeRequest, ScrapeResponse
@@ -39,11 +40,26 @@ async def perform_scrape(
             cached["cache_hit"] = True
             if not payload.return_html:
                 cached["html"] = None
-            if not payload.return_text:
+            if payload.profile == "pdf-document" and payload.return_text:
+                cached["text"] = "\n\n".join(page["text"] for page in cached.get("data", {}).get("pages", []))
+            elif not payload.return_text:
                 cached["text"] = None
             return ScrapeResponse.model_validate(cached)
 
     started = time.perf_counter()
+    if payload.profile == "pdf-document":
+        data = await extract_pdf_url(str(payload.url))
+        response = ScrapeResponse(
+            success=data.get("state") != "failed", url=str(payload.url), profile=payload.profile,
+            profile_version="v1", final_url=data.get("final_url"), status_code=200 if data.get("content_hash") else None,
+            fetched_at=datetime.now(timezone.utc), cache_hit=False,
+            duration_ms=int((time.perf_counter() - started) * 1000), data=data,
+            text="\n\n".join(page["text"] for page in data.get("pages", [])) if payload.return_text else None,
+            error=data.get("error"),
+        )
+        if response.success:
+            await set_cached(redis, cache_key, response.model_dump(mode="json"))
+        return response
     fetch_payload = payload
     if payload.profile == "geo-robots":
         fetch_payload = ScrapeRequest.model_validate(

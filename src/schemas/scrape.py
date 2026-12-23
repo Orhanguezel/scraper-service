@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 ScrapeMode = Literal["fast", "stealthy", "dynamic"]
 ScrapeProfile = Literal[
+    "pdf-document",
     "geo-page",
     "geo-robots",
     "lead-page",

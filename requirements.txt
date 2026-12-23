@@ -12,3 +12,6 @@ playwright>=1.44.0,<2.0.0
 playwright-stealth>=1.0.6,<2.0.0
 pytest>=8.3.0,<10.0.0
 pytest-asyncio>=0.24.0,<2.0.0
+
+# PDF text parsing runs in a bounded disposable worker, no OCR.
+pypdf==6.18.0
